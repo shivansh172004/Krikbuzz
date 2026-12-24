@@ -11,7 +11,6 @@ export default function useLiveChat(matchId = "demo", enabled = true) {
   const socketRef = useRef(null);
   const reconnectTimerRef = useRef(null);
   const reconnectAttemptsRef = useRef(0);
-  const mountedRef = useRef(false);
 
   const addMessage = useCallback((message) => {
     if (!message?.id) return;
@@ -28,28 +27,46 @@ export default function useLiveChat(matchId = "demo", enabled = true) {
   }, []);
 
   useEffect(() => {
-    if (!enabled || !matchId) return;
+    if (!enabled || !matchId) {
+      return;
+    }
 
-    mountedRef.current = true;
-    let socket;
+    // This belongs to this specific effect instance.
+    let active = true;
+    let socket = null;
+    let initialConnectTimer = null;
 
     const connect = () => {
-      if (!mountedRef.current) return;
+      if (!active) return;
+
+      // Prevent multiple active connections.
+      if (
+        socket &&
+        (socket.readyState === WebSocket.CONNECTING ||
+          socket.readyState === WebSocket.OPEN)
+      ) {
+        return;
+      }
 
       setConnectionStatus("connecting");
 
-      socket = new WebSocket(
+      const ws = new WebSocket(
         `ws://localhost:5000/ws?matchId=${encodeURIComponent(matchId)}&since=0`
       );
 
-      socketRef.current = socket;
+      socket = ws;
+      socketRef.current = ws;
 
-      socket.onopen = () => {
+      ws.onopen = () => {
+        if (!active || socketRef.current !== ws) return;
+
         reconnectAttemptsRef.current = 0;
         setConnectionStatus("connected");
       };
 
-      socket.onmessage = (event) => {
+      ws.onmessage = (event) => {
+        if (!active || socketRef.current !== ws) return;
+
         try {
           const payload = JSON.parse(event.data);
 
@@ -61,14 +78,17 @@ export default function useLiveChat(matchId = "demo", enabled = true) {
         }
       };
 
-      socket.onerror = () => {
+      ws.onerror = () => {
+        if (!active || socketRef.current !== ws) return;
+
         setConnectionStatus("disconnected");
       };
 
-      socket.onclose = () => {
-        setConnectionStatus("disconnected");
+      ws.onclose = () => {
+        if (!active || socketRef.current !== ws) return;
 
-        if (!mountedRef.current) return;
+        socketRef.current = null;
+        setConnectionStatus("disconnected");
 
         const delay = Math.min(
           1000 * 2 ** reconnectAttemptsRef.current,
@@ -77,24 +97,47 @@ export default function useLiveChat(matchId = "demo", enabled = true) {
 
         reconnectAttemptsRef.current += 1;
 
-        reconnectTimerRef.current = setTimeout(connect, delay);
+        reconnectTimerRef.current = setTimeout(() => {
+          reconnectTimerRef.current = null;
+          connect();
+        }, delay);
       };
     };
 
-    connect();
+    // Deferring the first connection prevents StrictMode's
+    // immediate development cleanup from opening a redundant socket.
+    initialConnectTimer = setTimeout(connect, 0);
 
     return () => {
-      mountedRef.current = false;
+      active = false;
+
+      if (initialConnectTimer) {
+        clearTimeout(initialConnectTimer);
+      }
 
       if (reconnectTimerRef.current) {
         clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
       }
 
       if (socket) {
-        socket.close();
+        // Detach callbacks so this old socket cannot trigger reconnection.
+        socket.onopen = null;
+        socket.onmessage = null;
+        socket.onerror = null;
+        socket.onclose = null;
+
+        if (
+          socket.readyState === WebSocket.CONNECTING ||
+          socket.readyState === WebSocket.OPEN
+        ) {
+          socket.close();
+        }
       }
 
-      socketRef.current = null;
+      if (socketRef.current === socket) {
+        socketRef.current = null;
+      }
     };
   }, [matchId, enabled, addMessage]);
 
@@ -125,7 +168,8 @@ export default function useLiveChat(matchId = "demo", enabled = true) {
       if (status === 422) {
         errorMessage = "Your message was rejected by AI moderation.";
       } else if (status === 429) {
-        errorMessage = "Too many messages. Please wait before sending again.";
+        errorMessage =
+          "Too many messages. Please wait before sending again.";
       } else if (status === 503) {
         errorMessage = "Chat moderation is temporarily unavailable.";
       } else if (!err.response) {

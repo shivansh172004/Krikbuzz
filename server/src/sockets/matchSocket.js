@@ -65,8 +65,9 @@ export function setupMatchSocket(server) {
       const clients = connectedClients.get(matchId);
 
       // Queue live deliveries while historical replay is running.
-      ws.isReplaying = true;
-      ws.pendingBalls = [];
+  ws.isReplaying = true;
+ws.pendingBalls = [];
+ws.pendingCommentaries = [];
 
       clients.add(ws);
 
@@ -126,8 +127,17 @@ export function setupMatchSocket(server) {
 
       // No await between flushing the buffer and switching to live mode.
       // This prevents another delivery from being lost in between.
-      ws.pendingBalls = [];
-      ws.isReplaying = false;
+   // Flush commentary generated during historical replay.
+for (const commentary of ws.pendingCommentaries) {
+  sendMessage(ws, {
+    type: "commentary",
+    ...commentary,
+  });
+}
+
+ws.pendingBalls = [];
+ws.pendingCommentaries = [];
+ws.isReplaying = false;
 
       console.log(
         `WebSocket connected: ${matchId}, replayed ${orderedBalls.length} deliveries`
@@ -183,6 +193,31 @@ export function broadcastChat(matchId, message) {
     sendMessage(ws, {
       type: "chat",
       message,
+    });
+  });
+}
+
+export function broadcastCommentary(matchId, ball) {
+  const clients = connectedClients.get(matchId);
+
+  if (!clients) return;
+
+  const payload = {
+    seq: Number(ball.seq),
+    commentary: ball.commentary,
+  };
+
+  clients.forEach((ws) => {
+    if (ws.readyState !== WebSocket.OPEN) return;
+
+    if (ws.isReplaying) {
+      ws.pendingCommentaries.push(payload);
+      return;
+    }
+
+    sendMessage(ws, {
+      type: "commentary",
+      ...payload,
     });
   });
 }

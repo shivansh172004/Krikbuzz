@@ -1,10 +1,11 @@
-import { useState } from "react";
+
+import { useCallback, useEffect, useState } from "react";
 import api from "../services/api";
 import { AuthContext } from "./authContext";
+
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(() => {
     const savedUser = localStorage.getItem("krikbuzz_user");
-
     return savedUser ? JSON.parse(savedUser) : null;
   });
 
@@ -56,13 +57,32 @@ export function AuthProvider({ children }) {
     }
   };
 
-  const logout = () => {
+  const logout = useCallback(() => {
     localStorage.removeItem("krikbuzz_token");
     localStorage.removeItem("krikbuzz_user");
 
     setToken(null);
     setUser(null);
-  };
+  }, []);
+
+  // Automatically logout when the backend rejects the JWT.
+  useEffect(() => {
+    const handleUnauthorized = () => {
+      logout();
+    };
+
+    window.addEventListener(
+      "krikbuzz:unauthorized",
+      handleUnauthorized
+    );
+
+    return () => {
+      window.removeEventListener(
+        "krikbuzz:unauthorized",
+        handleUnauthorized
+      );
+    };
+  }, [logout]);
 
   return (
     <AuthContext.Provider
@@ -80,4 +100,3 @@ export function AuthProvider({ children }) {
     </AuthContext.Provider>
   );
 }
-

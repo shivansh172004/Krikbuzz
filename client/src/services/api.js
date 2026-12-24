@@ -23,12 +23,14 @@ api.interceptors.request.use(
 );
 
 // Handle expired or invalid authentication.
+// Handle expired or invalid authentication.
 api.interceptors.response.use(
   (response) => response,
   (error) => {
     if (error.response?.status === 401) {
-      localStorage.removeItem("krikbuzz_token");
-      localStorage.removeItem("krikbuzz_user");
+      window.dispatchEvent(
+        new Event("krikbuzz:unauthorized")
+      );
     }
 
     return Promise.reject(error);

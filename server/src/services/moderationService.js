@@ -1,9 +1,5 @@
 
-import { GoogleGenAI } from "@google/genai";
-
-const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-});
+import { generateAIText } from "./aiProvider.js";
 
 export async function moderateMessage(message) {
   if (typeof message !== "string" || !message.trim()) {
@@ -40,16 +36,12 @@ User message:
 ${JSON.stringify(message.trim())}
 `;
 
-  const response = await ai.models.generateContent({
-    model: "gemini-3.5-flash-lite",
-    contents: prompt,
-    config: {
-      responseMimeType: "application/json",
-    },
+  const response = await generateAIText(prompt, {
+    maxOutputTokens: 256,
   });
 
   try {
-    const result = JSON.parse(response.text.trim());
+    const result = JSON.parse(response.text);
 
     if (
       typeof result.allowed !== "boolean" ||
@@ -57,6 +49,8 @@ ${JSON.stringify(message.trim())}
     ) {
       throw new Error("Invalid moderation response structure");
     }
+
+    console.log(`[Moderation] Evaluated using ${response.provider}`);
 
     return {
       allowed: result.allowed,

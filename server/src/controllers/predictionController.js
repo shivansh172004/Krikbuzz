@@ -72,25 +72,44 @@ export const submitPrediction = async (req, res) => {
       });
     }
 
-    // API over numbers are one-based.
-    // A prediction is open for the current over if it has not started.
-    // Otherwise, it is open for the following over.
-    const legalBalls = Number(match.legal_balls);
-    const currentOver = Math.floor(legalBalls / 6) + 1;
+   
+// API over numbers are one-based.
+// Check whether any delivery has already started the candidate over.
 
-    const nextOver =
-      legalBalls % 6 === 0
-        ? currentOver
-        : currentOver + 1;
+const legalBalls = Number(match.legal_balls);
 
-    if (over !== nextOver) {
-      await client.query("ROLLBACK");
-      transactionStarted = false;
+const candidateOver = Math.floor(legalBalls / 6) + 1;
 
-      return res.status(409).json({
-        message: `Predictions are currently open for over ${nextOver}`,
-      });
-    }
+const overStartedResult = await client.query(
+  `SELECT EXISTS (
+     SELECT 1
+     FROM balls
+     WHERE match_id = $1
+       AND cycle_number = $2
+       AND innings = $3
+       AND over_number = $4
+   ) AS started`,
+  [
+    matchId,
+    cycleNumber,
+    innings,
+    candidateOver - 1,
+  ]
+);
+
+const nextOver = overStartedResult.rows[0].started
+  ? candidateOver + 1
+  : candidateOver;
+
+if (over !== nextOver) {
+  await client.query("ROLLBACK");
+  transactionStarted = false;
+
+  return res.status(409).json({
+    message: `Predictions are currently open for over ${nextOver}`,
+  });
+}
+
 
     // Save one prediction per user, match, cycle, innings and over.
     const result = await client.query(
@@ -181,6 +200,98 @@ export const getLeaderboard = async (req, res) => {
 
     return res.status(500).json({
       message: "Failed to fetch leaderboard",
+    });
+  }
+};
+
+
+export const getMyPrediction = async (req, res) => {
+  try {
+    const { id: matchId } = req.params;
+    const userId = req.user.id;
+
+    const matchResult = await pool.query(
+      `SELECT cycle_number, current_innings
+       FROM matches
+       WHERE id = $1`,
+      [matchId]
+    );
+
+    if (matchResult.rows.length === 0) {
+      return res.status(404).json({
+        message: "Match not found",
+      });
+    }
+
+    const { cycle_number, current_innings } = matchResult.rows[0];
+
+    const legalBallsResult = await pool.query(
+      `SELECT legal_balls
+       FROM matches
+       WHERE id = $1`,
+      [matchId]
+    );
+
+    const legalBalls = Number(legalBallsResult.rows[0].legal_balls);
+
+    const candidateOver = Math.floor(legalBalls / 6) + 1;
+
+    const overStartedResult = await pool.query(
+      `SELECT EXISTS (
+         SELECT 1
+         FROM balls
+         WHERE match_id = $1
+           AND cycle_number = $2
+           AND innings = $3
+           AND over_number = $4
+       ) AS started`,
+      [
+        matchId,
+        cycle_number,
+        current_innings,
+        candidateOver - 1,
+      ]
+    );
+
+    const predictionOver = overStartedResult.rows[0].started
+      ? candidateOver + 1
+      : candidateOver;
+
+    const result = await pool.query(
+      `SELECT
+         id,
+         user_id,
+         match_id,
+         cycle_number,
+         innings,
+         over_number,
+         bucket,
+         points,
+         created_at
+       FROM predictions
+       WHERE user_id = $1
+         AND match_id = $2
+         AND cycle_number = $3
+         AND innings = $4
+         AND over_number = $5`,
+      [
+        userId,
+        matchId,
+        cycle_number,
+        current_innings,
+        predictionOver,
+      ]
+    );
+
+    return res.status(200).json({
+      prediction: result.rows[0] || null,
+      prediction_over: predictionOver,
+    });
+  } catch (error) {
+    console.error("Get my prediction error:", error);
+
+    return res.status(500).json({
+      message: "Unable to fetch your prediction",
     });
   }
 };
