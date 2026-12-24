@@ -1,4 +1,3 @@
-
 -- Add a cycle number to the demo match.
 ALTER TABLE matches
 ADD COLUMN cycle_number INTEGER NOT NULL DEFAULT 1;
