@@ -1,17 +1,162 @@
+
 import { queueBallCommentary } from "../services/commentaryService.js";
 import pool from "../config/database.js";
 import matchState from "./matchState.js";
 import { broadcastBall } from "../sockets/matchSocket.js";
 
-const BATTERS = ["Rohit Sharma", "Virat Kohli", "Shubman Gill"];
-const BOWLERS = ["Mitchell Starc", "Pat Cummins", "Josh Hazlewood"];
+const BATTERS = [
+  "Rohit Sharma",
+  "Virat Kohli",
+  "Shubman Gill",
+];
+
+const BOWLERS = [
+  "Mitchell Starc",
+  "Pat Cummins",
+  "Josh Hazlewood",
+];
 
 const MAX_OVERS = 20;
 const MAX_WICKETS = 10;
 const DELIVERY_INTERVAL = 3000;
 
+// PostgreSQL advisory lock configuration.
+// Every backend instance must use the same lock ID.
+const SIMULATOR_LOCK_ID = "73482910492831";
+
+const LEADER_RETRY_INTERVAL = 5000;
+
 let simulatorTimeout = null;
+let simulatorRetryTimeout = null;
 let simulatorBusy = false;
+
+let simulatorLockClient = null;
+let hasSimulatorLock = false;
+
+/* ---------------------------------------
+   Simulator leader lock
+--------------------------------------- */
+
+async function acquireSimulatorLock() {
+  if (hasSimulatorLock && simulatorLockClient) {
+    return true;
+  }
+
+  const client = await pool.connect();
+
+  try {
+    const result = await client.query(
+      "SELECT pg_try_advisory_lock($1::bigint) AS acquired",
+      [SIMULATOR_LOCK_ID]
+    );
+
+    if (!result.rows[0].acquired) {
+      client.release();
+
+      console.log(
+        "[Simulator] Another backend instance is the leader."
+      );
+
+      return false;
+    }
+
+    simulatorLockClient = client;
+    hasSimulatorLock = true;
+
+    console.log(
+      "[Simulator] PostgreSQL leader lock acquired."
+    );
+
+    // Monitor the dedicated connection holding the lock.
+    client.on("error", (error) => {
+      console.error(
+        "[Simulator] Leader database connection lost:",
+        error.message
+      );
+
+      if (simulatorLockClient !== client) {
+        return;
+      }
+
+      simulatorLockClient = null;
+      hasSimulatorLock = false;
+
+      matchState.isRunning = false;
+
+      if (simulatorTimeout) {
+        clearTimeout(simulatorTimeout);
+        simulatorTimeout = null;
+      }
+
+      // Destroy the failed pooled connection.
+      client.release(true);
+
+      scheduleLeaderRetry();
+    });
+
+    return true;
+  } catch (error) {
+    client.release(true);
+    throw error;
+  }
+}
+
+async function releaseSimulatorLock() {
+  if (!simulatorLockClient) {
+    hasSimulatorLock = false;
+    return;
+  }
+
+  const client = simulatorLockClient;
+
+  simulatorLockClient = null;
+  hasSimulatorLock = false;
+
+  try {
+    await client.query(
+      "SELECT pg_advisory_unlock($1::bigint)",
+      [SIMULATOR_LOCK_ID]
+    );
+
+    console.log(
+      "[Simulator] PostgreSQL leader lock released."
+    );
+  } catch (error) {
+    console.error(
+      "[Simulator] Could not release leader lock:",
+      error.message
+    );
+  } finally {
+    client.release();
+  }
+}
+
+function scheduleLeaderRetry() {
+  if (simulatorRetryTimeout) {
+    return;
+  }
+
+  simulatorRetryTimeout = setTimeout(async () => {
+    simulatorRetryTimeout = null;
+
+    try {
+      await startSimulator();
+    } catch (error) {
+      console.error(
+        "[Simulator] Leader retry failed:",
+        error.message
+      );
+
+      scheduleLeaderRetry();
+    }
+  }, LEADER_RETRY_INTERVAL);
+
+  simulatorRetryTimeout.unref?.();
+}
+
+/* ---------------------------------------
+   Delivery generation
+--------------------------------------- */
 
 function generateDelivery() {
   const outcomes = [
@@ -22,6 +167,7 @@ function generateDelivery() {
     { batterRuns: 4, extras: 0, isWicket: false },
     { batterRuns: 6, extras: 0, isWicket: false },
     { batterRuns: 0, extras: 0, isWicket: true },
+
     {
       batterRuns: 0,
       extras: 1,
@@ -29,6 +175,7 @@ function generateDelivery() {
       extraType: "wide",
       isLegal: false,
     },
+
     {
       batterRuns: 0,
       extras: 1,
@@ -38,13 +185,18 @@ function generateDelivery() {
     },
   ];
 
-  const outcome = outcomes[Math.floor(Math.random() * outcomes.length)];
+  const outcome =
+    outcomes[Math.floor(Math.random() * outcomes.length)];
 
   return {
     ...outcome,
     isLegal: outcome.isLegal ?? true,
-    batter: BATTERS[Math.floor(Math.random() * BATTERS.length)],
-    bowler: BOWLERS[Math.floor(Math.random() * BOWLERS.length)],
+    batter: BATTERS[
+      Math.floor(Math.random() * BATTERS.length)
+    ],
+    bowler: BOWLERS[
+      Math.floor(Math.random() * BOWLERS.length)
+    ],
   };
 }
 
@@ -54,6 +206,10 @@ function inningsFinished() {
     matchState.legalBalls >= MAX_OVERS * 6
   );
 }
+
+/* ---------------------------------------
+   Finish innings and transition
+--------------------------------------- */
 
 async function finishInnings() {
   const client = await pool.connect();
@@ -139,12 +295,14 @@ async function finishInnings() {
     matchState.totalRuns = 0;
     matchState.wickets = 0;
     matchState.legalBalls = 0;
-
   } catch (error) {
     try {
       await client.query("ROLLBACK");
     } catch (rollbackError) {
-      console.error("Innings rollback error:", rollbackError);
+      console.error(
+        "Innings rollback error:",
+        rollbackError
+      );
     }
 
     throw error;
@@ -153,8 +311,16 @@ async function finishInnings() {
   }
 }
 
+/* ---------------------------------------
+   Simulate one delivery
+--------------------------------------- */
+
 async function simulateDelivery() {
-  if (simulatorBusy || matchState.isCompleted) {
+  if (
+    !hasSimulatorLock ||
+    simulatorBusy ||
+    matchState.isCompleted
+  ) {
     return null;
   }
 
@@ -178,9 +344,11 @@ async function simulateDelivery() {
     const overNumber = previousOver;
     const ballNumber = (previousLegalBalls % 6) + 1;
 
-    const totalRuns = delivery.batterRuns + delivery.extras;
+    const totalRuns =
+      delivery.batterRuns + delivery.extras;
 
     const client = await pool.connect();
+
     let savedBall;
 
     try {
@@ -299,12 +467,14 @@ async function simulateDelivery() {
 
       // Commit delivery, score and scoring job together.
       await client.query("COMMIT");
-
     } catch (error) {
       try {
         await client.query("ROLLBACK");
       } catch (rollbackError) {
-        console.error("Delivery rollback error:", rollbackError);
+        console.error(
+          "Delivery rollback error:",
+          rollbackError
+        );
       }
 
       throw error;
@@ -321,15 +491,15 @@ async function simulateDelivery() {
       matchState.wickets += 1;
     }
 
-// Broadcast immediately. Never wait for Gemini.
-broadcastBall(matchState.matchId, savedBall);
+    // Broadcast immediately. Never wait for Gemini.
+    broadcastBall(matchState.matchId, savedBall);
 
-// Generate and save AI commentary asynchronously.
-queueBallCommentary(savedBall);
+    // Generate and save AI commentary asynchronously.
+    queueBallCommentary(savedBall);
 
-console.log("New delivery:", savedBall);
+    console.log("New delivery:", savedBall);
 
-    // Check innings completion BEFORE returning.
+    // Check innings completion.
     if (inningsFinished()) {
       console.log(
         `Innings ${matchState.innings} finished: ` +
@@ -340,15 +510,17 @@ console.log("New delivery:", savedBall);
     }
 
     return savedBall;
-
   } catch (error) {
-    console.error("Simulator error:", error);
+    console.error("[Simulator] Delivery error:", error);
     return null;
-
   } finally {
     simulatorBusy = false;
   }
 }
+
+/* ---------------------------------------
+   Restore match state from PostgreSQL
+--------------------------------------- */
 
 async function restoreMatchState() {
   const matchResult = await pool.query(
@@ -391,8 +563,9 @@ async function restoreMatchState() {
     matchState.legalBalls = 0;
     matchState.isCompleted = false;
 
-    console.log(`Restored by starting cycle ${nextCycle}.`);
-
+    console.log(
+      `Restored by starting cycle ${nextCycle}.`
+    );
   } else {
     matchState.innings = Number(savedMatch.current_innings);
 
@@ -434,48 +607,134 @@ async function restoreMatchState() {
   console.log("Match state restored:", matchState);
 }
 
+/* ---------------------------------------
+   Automatic delivery scheduler
+--------------------------------------- */
+
 function scheduleNextDelivery() {
-  if (!matchState.isRunning || matchState.isCompleted) {
+  if (
+    !hasSimulatorLock ||
+    !matchState.isRunning ||
+    matchState.isCompleted
+  ) {
     return;
   }
 
   simulatorTimeout = setTimeout(async () => {
     await simulateDelivery();
+
     scheduleNextDelivery();
   }, DELIVERY_INTERVAL);
 }
 
+/* ---------------------------------------
+   Start simulator
+--------------------------------------- */
+
 export async function startSimulator() {
-  if (matchState.isRunning) {
-    return;
+  if (matchState.isRunning && hasSimulatorLock) {
+    return true;
   }
 
-  await restoreMatchState();
+  if (simulatorBusy) {
+    scheduleLeaderRetry();
+    return false;
+  }
 
-  // Immediately finish an innings that was already complete
-  // when the server restarted.
-  if (inningsFinished()) {
+  // Only one backend instance can acquire this lock.
+  const acquired = await acquireSimulatorLock();
+
+  if (!acquired) {
+    scheduleLeaderRetry();
+    return false;
+  }
+
+  try {
+    await restoreMatchState();
+
+    // Immediately finish an innings that was already complete
+    // when the server restarted.
+    if (inningsFinished()) {
+      console.log(
+        `Restored innings ${matchState.innings} is already complete.`
+      );
+
+      await finishInnings();
+    }
+
+    matchState.isRunning = true;
+
     console.log(
-      `Restored innings ${matchState.innings} is already complete.`
+      "[Simulator] This backend is now the leader."
     );
 
-    await finishInnings();
+    console.log("Cricket simulator started!");
+
+    scheduleNextDelivery();
+
+    return true;
+  } catch (error) {
+    console.error(
+      "[Simulator] Unable to initialize leader:",
+      error.message
+    );
+
+    matchState.isRunning = false;
+
+    await releaseSimulatorLock();
+
+    scheduleLeaderRetry();
+
+    throw error;
   }
-
-  matchState.isRunning = true;
-
-  console.log("Cricket simulator started!");
-
-  scheduleNextDelivery();
 }
 
-// Allows an authenticated admin to trigger one delivery manually.
+/* ---------------------------------------
+   Stop simulator and release lock
+--------------------------------------- */
+
+export async function stopSimulator() {
+  matchState.isRunning = false;
+
+  if (simulatorTimeout) {
+    clearTimeout(simulatorTimeout);
+    simulatorTimeout = null;
+  }
+
+  if (simulatorRetryTimeout) {
+    clearTimeout(simulatorRetryTimeout);
+    simulatorRetryTimeout = null;
+  }
+
+  // Wait for an active delivery to finish before releasing
+  // the leadership lock during graceful shutdown.
+  while (simulatorBusy) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+
+  await releaseSimulatorLock();
+
+  console.log("[Simulator] Stopped.");
+}
+
+/* ---------------------------------------
+   Manual admin delivery simulation
+--------------------------------------- */
+
 export async function simulateNextDelivery(matchId) {
   if (matchId !== matchState.matchId) {
     return {
       success: false,
       status: 404,
       message: "Match not found in simulator",
+    };
+  }
+
+  if (!hasSimulatorLock) {
+    return {
+      success: false,
+      status: 409,
+      message: "This server instance is not the simulator leader",
     };
   }
 
