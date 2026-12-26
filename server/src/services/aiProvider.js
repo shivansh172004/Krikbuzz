@@ -6,7 +6,7 @@ const GEMINI_MODEL =
   process.env.GEMINI_MODEL || "gemini-3.8-flash";
 
 const GROQ_MODEL =
-  process.env.GROQ_MODEL || "openai/gphot-oss-120b";
+  process.env.GROQ_MODEL || "openai/gpt-oss-120b"[1][2];
 
   const CLOUDFLARE_MODEL =
   process.env.CLOUDFLARE_MODEL ||
