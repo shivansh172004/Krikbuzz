@@ -1,259 +1,155 @@
-
 import pool from "../config/database.js";
-import { broadcastCommentary } from "../sockets/matchSocket.js";
-import { generateBallCommentary } from "./commentaryService.js";
-import {
-  getAIProvidersNextAvailableInMs,
-} from "./aiProvider.js";
+import { broadcastCommentary, viewerCount } from "../sockets/matchSocket.js";
+import { generateBatchCommentary } from "./commentaryService.js";
+import { getAIProvidersNextAvailableInMs } from "./aiProvider.js";
 
 const POLL_INTERVAL_MS = 2000;
-const JOB_LOCK_MS = 5 * 60 * 1000;
-const BASE_RETRY_DELAY_MS = 10000;
-const MAX_RETRY_DELAY_MS = 5 * 60 * 1000;
+// At most 3 AI calls per minute, reserving quota for Fan Chat and Ask AI.
+const MIN_CALL_GAP_MS = 20000;
+// Covers every ball bowled between two calls (~10 in 20s).
+const BATCH_SIZE = 12;
+const MATCH_ID = "demo";
 
 let workerRunning = false;
 let workerPromise = null;
-const MAX_ATTEMPTS = 5;
+let lastCallAt = 0;
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function getRetryDelay(attempts) {
-  const exponent = Math.min(Math.max(attempts - 1, 0), 5);
-
-  const exponentialDelay = Math.min(
-    BASE_RETRY_DELAY_MS * (2 ** exponent),
-    MAX_RETRY_DELAY_MS
-  );
-
-  return Math.max(
-    exponentialDelay,
-    getAIProvidersNextAvailableInMs() + 5000
+// Old balls keep their instant template line so backlogs never drain AI quota.
+async function skipStaleJobs() {
+  await pool.query(
+    `UPDATE commentary_jobs
+     SET status = 'completed',
+         last_error = 'skipped: stale',
+         completed_at = NOW(),
+         updated_at = NOW()
+     WHERE status = 'pending'
+       AND id NOT IN (
+         SELECT id
+         FROM commentary_jobs
+         WHERE status = 'pending'
+         ORDER BY id DESC
+         LIMIT $1
+       )`,
+    [BATCH_SIZE]
   );
 }
 
-/**
- * Claim one available job atomically.
- * Multiple backend instances can safely share this queue.
- */
-async function claimOneJob() {
+async function claimBatch() {
   const result = await pool.query(
     `UPDATE commentary_jobs
      SET status = 'processing',
          attempts = attempts + 1,
-         locked_until = NOW() + ($1 * INTERVAL '1 millisecond'),
+         locked_until = NOW() + INTERVAL '5 minutes',
          updated_at = NOW()
-     WHERE id = (
+     WHERE id IN (
        SELECT id
        FROM commentary_jobs
-       WHERE (
-         status = 'pending'
-         AND available_at <= NOW()
-       )
-       OR (
-         status = 'processing'
-         AND locked_until <= NOW()
-       )
-        ORDER BY id DESC
+       WHERE status = 'pending'
+       ORDER BY id DESC
        FOR UPDATE SKIP LOCKED
-       LIMIT 1
+       LIMIT $1
      )
-     RETURNING *`,
-    [JOB_LOCK_MS]
+     RETURNING id, ball_id`,
+    [BATCH_SIZE]
   );
 
-  return result.rows[0] || null;
+  return result.rows;
 }
 
-/**
- * Save AI commentary and mark the job completed in one transaction.
- * This deliberately overwrites the provisional template commentary.
- */
-async function completeJob(job, commentary) {
-  const client = await pool.connect();
-
-  let savedBall = null;
-
-  try {
-    await client.query("BEGIN");
-
-    const jobResult = await client.query(
-      `UPDATE commentary_jobs
-       SET status = 'completed',
-           locked_until = NULL,
-           last_error = NULL,
-           completed_at = NOW(),
-           updated_at = NOW()
-       WHERE id = $1
-         AND status = 'processing'
-       RETURNING id`,
-      [job.id]
-    );
-
-    if (jobResult.rows.length === 0) {
-      throw new Error(
-        `Commentary job ${job.id} lost its processing claim`
-      );
-    }
-
-    const ballResult = await client.query(
-      `UPDATE balls
-       SET commentary = $1
-       WHERE id = $2
-       RETURNING *`,
-      [commentary, job.ball_id]
-    );
-
-    if (ballResult.rows.length === 0) {
-      throw new Error(`Delivery ${job.ball_id} was not found`);
-    }
-
-    savedBall = ballResult.rows[0];
-
-    await client.query("COMMIT");
-  } catch (error) {
-    try {
-      await client.query("ROLLBACK");
-    } catch (rollbackError) {
-      console.error(
-        "[Commentary Worker] Rollback failed:",
-        rollbackError.message
-      );
-    }
-
-    throw error;
-  } finally {
-    client.release();
-  }
-
-  // Broadcast only after the database transaction has committed.
-  broadcastCommentary(savedBall.match_id, savedBall);
-
-  console.log(
-    `[Commentary Worker] AI commentary saved for seq ${savedBall.seq}`
-  );
-}
-
-/**
- * Schedule a retry without losing the persistent job.
- */
-async function retryJob(job, error) {
-  const errorText = String(error.message || error).slice(0, 2000);
-
-  if (job.attempts >= MAX_ATTEMPTS) {
-    await pool.query(
-      `UPDATE commentary_jobs
-       SET status = 'failed',
-           locked_until = NULL,
-           last_error = $1,
-           updated_at = NOW()
-       WHERE id = $2`,
-      [errorText, job.id]
-    );
-
-    console.error(
-      `[Commentary Worker] Job ${job.id} permanently failed after ${job.attempts} attempts.`
-    );
-    return;
-  }
-
-  const retryDelay = getRetryDelay(job.attempts);
-
+async function finishJobs(ids, status, errorText) {
   await pool.query(
     `UPDATE commentary_jobs
-     SET status = 'pending',
-         available_at = NOW() + ($1 * INTERVAL '1 millisecond'),
+     SET status = $2::varchar,
+         last_error = $3,
          locked_until = NULL,
-         last_error = $2,
+         completed_at = CASE
+           WHEN $2::varchar = 'completed' THEN NOW()
+           ELSE completed_at
+         END,
          updated_at = NOW()
-     WHERE id = $3
-       AND status = 'processing'`,
-    [retryDelay, errorText, job.id]
-  );
-
-  console.warn(
-    `[Commentary Worker] Job ${job.id} failed. ` +
-    `Retrying in ${Math.ceil(retryDelay / 1000)} seconds.`
+     WHERE id = ANY($1::bigint[])`,
+    [ids, status, errorText]
   );
 }
-/**
- * Process one queued delivery.
- */
-async function processOneJob() {
-  // Do not claim jobs while AI providers are cooling down.
-  const cooldownRemainingMs =
-  getAIProvidersNextAvailableInMs();
 
-if (cooldownRemainingMs > 0) {
-  return false;
-}
+async function processBatch() {
+  // Spend zero tokens when nobody is watching or all providers are cooling down.
+  if (viewerCount(MATCH_ID) === 0) return;
+  if (Date.now() - lastCallAt < MIN_CALL_GAP_MS) return;
+  if (getAIProvidersNextAvailableInMs() > 0) return;
 
-  const job = await claimOneJob();
+  await skipStaleJobs();
 
-  if (!job) return false;
+  const jobs = await claimBatch();
+  if (jobs.length === 0) return;
+
+  const jobIds = jobs.map((job) => job.id);
 
   try {
-    const result = await pool.query(
-      `SELECT *
-       FROM balls
-       WHERE id = $1`,
-      [job.ball_id]
+    const { rows: balls } = await pool.query(
+      "SELECT * FROM balls WHERE id = ANY($1::bigint[]) ORDER BY seq ASC",
+      [jobs.map((job) => job.ball_id)]
     );
 
-    if (result.rows.length === 0) {
-      throw new Error(`Delivery ${job.ball_id} not found`);
+    if (balls.length === 0) {
+      await finishJobs(jobIds, "completed", null);
+      return;
     }
 
-    const ball = result.rows[0];
+    lastCallAt = Date.now();
 
-    // Always generate AI commentary. Existing template text is provisional.
-    const commentary = await generateBallCommentary(ball);
+    const lines = await generateBatchCommentary(balls);
+    const updatedSeqs = new Set();
 
-    await completeJob(job, commentary);
+    for (const { seq, line } of lines) {
+      if (updatedSeqs.has(seq)) continue;
 
-    return true;
-  } catch (error) {
-    console.error(
-      `[Commentary Worker] Job ${job.id} failed:`,
-      error.message
-    );
+      const ball = balls.find((item) => Number(item.seq) === seq);
+      if (!ball) continue;
 
-    try {
-      await retryJob(job, error);
-    } catch (retryError) {
-      console.error(
-        `[Commentary Worker] Could not schedule retry for job ${job.id}:`,
-        retryError.message
+      const saved = await pool.query(
+        "UPDATE balls SET commentary = $1 WHERE id = $2 RETURNING *",
+        [line, ball.id]
       );
+
+      if (saved.rows[0]) {
+        updatedSeqs.add(seq);
+        broadcastCommentary(ball.match_id, saved.rows[0]);
+      }
     }
 
-    return true;
+    await finishJobs(jobIds, "completed", null);
+
+    console.log(
+      `[Commentary Worker] Batch saved ${updatedSeqs.size}/${balls.length} AI lines.`
+    );
+  } catch (error) {
+    // Template commentary stays in place, so we don't retry failed batches.
+    console.error("[Commentary Worker] Batch failed:", error.message);
+    await finishJobs(
+      jobIds,
+      "failed",
+      String(error.message || error).slice(0, 2000)
+    );
   }
 }
 
-/**
- * Persistent background polling loop.
- */
 async function runWorker() {
   console.log("[Commentary Worker] Started.");
 
   while (workerRunning) {
     try {
-      const processed = await processOneJob();
-
-      if (!processed && workerRunning) {
-        await sleep(POLL_INTERVAL_MS);
-      }
+      await processBatch();
     } catch (error) {
-      console.error(
-        "[Commentary Worker] Polling error:",
-        error.message
-      );
+      console.error("[Commentary Worker] Polling error:", error.message);
+    }
 
-      if (workerRunning) {
-        await sleep(POLL_INTERVAL_MS);
-      }
+    if (workerRunning) {
+      await sleep(POLL_INTERVAL_MS);
     }
   }
 
@@ -266,7 +162,7 @@ export function startCommentaryWorker() {
   workerRunning = true;
   workerPromise = runWorker();
 
-  console.log("[Commentary Worker] Recovery worker initialized.");
+  console.log("[Commentary Worker] Batch worker initialized.");
 }
 
 export async function stopCommentaryWorker() {

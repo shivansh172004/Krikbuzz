@@ -1,11 +1,11 @@
-
 import pool from "../config/database.js";
 import { generateAIText } from "../services/aiProvider.js";
+import { quickAnswer } from "../services/quickAnswers.js";
 
 export const askMatch = async (req, res) => {
   try {
     const { id: matchId } = req.params;
-    const { question } = req.body;
+    const { question } = req.body ?? {};
 
     // 1. Validate question
     if (
@@ -17,6 +17,8 @@ export const askMatch = async (req, res) => {
         message: "Question must contain 1-500 characters",
       });
     }
+
+    const cleanQuestion = question.trim();
 
     // 2. Fetch current match state
     const matchResult = await pool.query(
@@ -43,6 +45,20 @@ export const askMatch = async (req, res) => {
 
     const match = matchResult.rows[0];
 
+    // Fast SQL path for exact common questions (saves AI quota, zero hallucination).
+    const direct = await quickAnswer(cleanQuestion, match);
+
+    if (direct) {
+      return res.status(200).json({
+        answer: direct,
+        matchContext: {
+          matchId: match.id,
+          cycle: Number(match.cycle_number),
+          innings: Number(match.current_innings),
+        },
+      });
+    }
+
     // 3. Calculate current match statistics
     const legalBalls = Number(match.legal_balls);
     const totalRuns = Number(match.total_runs);
@@ -63,11 +79,7 @@ export const askMatch = async (req, res) => {
          AND innings = $3
        GROUP BY batter
        ORDER BY runs DESC`,
-      [
-        matchId,
-        match.cycle_number,
-        match.current_innings,
-      ]
+      [matchId, match.cycle_number, match.current_innings]
     );
 
     // 5. Fetch bowler statistics
@@ -83,11 +95,7 @@ export const askMatch = async (req, res) => {
          AND innings = $3
        GROUP BY bowler
        ORDER BY wickets DESC, runs_conceded ASC`,
-      [
-        matchId,
-        match.cycle_number,
-        match.current_innings,
-      ]
+      [matchId, match.cycle_number, match.current_innings]
     );
 
     // 6. Fetch recent deliveries
@@ -109,11 +117,7 @@ export const askMatch = async (req, res) => {
          AND innings = $3
        ORDER BY seq DESC
        LIMIT 12`,
-      [
-        matchId,
-        match.cycle_number,
-        match.current_innings,
-      ]
+      [matchId, match.cycle_number, match.current_innings]
     );
 
     // 7. Build verified context
@@ -123,19 +127,12 @@ export const askMatch = async (req, res) => {
       status: match.status,
       cycle: Number(match.cycle_number),
       innings: Number(match.current_innings),
-
       score: `${totalRuns}/${match.wickets}`,
-
-      overs:
-        `${Math.floor(legalBalls / 6)}.` +
-        `${legalBalls % 6}`,
-
+      overs: `${Math.floor(legalBalls / 6)}.${legalBalls % 6}`,
       legalBalls,
       runRate,
-
       batterStatistics: batterResult.rows,
       bowlerStatistics: bowlerResult.rows,
-
       recentDeliveries: recentBallsResult.rows.reverse(),
     };
 
@@ -161,19 +158,16 @@ VERIFIED MATCH DATA:
 ${JSON.stringify(matchContext)}
 
 FAN QUESTION:
-${question.trim()}
+${cleanQuestion}
 `;
 
-    // 9. Gemini primary, Groq fallback
+    // 9. Generate answer using provider failover chain
     const aiResponse = await generateAIText(prompt, {
       maxOutputTokens: 1024,
     });
 
-    console.log(
-      `[Ask Match] Answer generated using ${aiResponse.provider}`
-    );
+    console.log(`[Ask Match] Answer generated using ${aiResponse.provider}`);
 
-    // 10. Return existing API response format
     return res.status(200).json({
       answer: aiResponse.text,
       matchContext: {
@@ -182,7 +176,6 @@ ${question.trim()}
         innings: Number(match.current_innings),
       },
     });
-
   } catch (error) {
     console.error("Ask Match error:", error.message);
 
