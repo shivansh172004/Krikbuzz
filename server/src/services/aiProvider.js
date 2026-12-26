@@ -256,6 +256,16 @@ export async function generateAIText(prompt, options = {}) {
   }
 }
 
+export function getAIProviderCooldownRemainingMs() {
+  const now = Date.now();
+
+  return Math.max(
+    0,
+    geminiCooldownUntil - now,
+    groqCooldownUntil - now
+  );
+}
+
 export const __testing = {
   resetCooldowns() {
     geminiCooldownUntil = 0;

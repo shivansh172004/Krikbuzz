@@ -16,7 +16,11 @@ import {
   requireAdmin,
 } from "../middleware/authMiddleware.js";
 
+import { getLatestSummary } from "../services/summaryService.js";
+
 const router = express.Router();
+
+router.get("/:id/summary", getLatestSummary);
 
 router.get("/", getMatches);
 
