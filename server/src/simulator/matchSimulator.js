@@ -1207,6 +1207,16 @@ async function simulateDelivery() {
 
       savedBall = result.rows[0];
 
+// Queue AI commentary job inside the same transaction.
+await client.query(
+  `INSERT INTO commentary_jobs (ball_id)
+   VALUES ($1)
+   ON CONFLICT (ball_id) DO NOTHING`,
+  [savedBall.id]
+);
+
+// Update match score.
+
       // Update match score.
       await client.query(
         `UPDATE matches
