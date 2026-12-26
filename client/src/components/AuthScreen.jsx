@@ -1,13 +1,12 @@
-
 import { useState } from "react";
 import {
   Activity,
+  ArrowRight,
   Eye,
   EyeOff,
   LockKeyhole,
   Mail,
   User,
-  ArrowRight,
 } from "lucide-react";
 import { useAuth } from "../context/useAuth";
 
@@ -49,7 +48,6 @@ export default function AuthScreen() {
         await signup(form.name.trim(), form.email.trim(), form.password);
 
         setSuccess("Account created successfully. Please log in.");
-
         setIsSignup(false);
         setForm({
           name: "",
@@ -62,39 +60,33 @@ export default function AuthScreen() {
     } catch (err) {
       setError(
         err.response?.data?.message ||
-        "Something went wrong. Please try again."
+          "Something went wrong. Please try again."
       );
     }
   };
 
   return (
-    <div className="min-h-screen bg-[#080d19] text-white flex items-center justify-center px-5 py-10">
-
+    <div className="flex min-h-screen items-center justify-center bg-[#080d19] px-5 py-10 text-white">
       <div className="w-full max-w-md">
-
         {/* Branding */}
-        <div className="text-center mb-8">
-
-          <div className="mx-auto mb-5 flex h-16 w-16 items-center justify-center rounded-2xl border border-emerald-400/20 bg-emerald-400/10">
+        <div className="mb-8 text-center">
+          <div className="mx-auto mb-5 flex h-16 w-16 items-center justify-center rounded-2xl border border-emerald-400/20 bg-emerald-400/10 shadow-lg shadow-emerald-500/10">
             <Activity className="h-8 w-8 text-emerald-400" />
           </div>
 
           <h1 className="text-3xl font-extrabold tracking-tight">
             <span className="text-emerald-400">KRIK</span>BUZZ
-            <span className="ml-2 text-xs text-gray-400">LIVE</span>
+            <span className="ml-2 text-xs font-medium text-gray-400">LIVE</span>
           </h1>
 
           <p className="mt-3 text-sm text-gray-400">
             Your match. Your predictions. Your community.
           </p>
-
         </div>
 
         {/* Authentication Card */}
-        <div className="rounded-2xl border border-white/10 bg-[#111a2b] p-7 shadow-2xl">
-
+        <div className="rounded-2xl border border-white/10 bg-linear-to-b from-[#131e33] to-[#111a2b] p-7 shadow-2xl shadow-black/40">
           <div className="mb-7">
-
             <h2 className="text-2xl font-bold">
               {isSignup ? "Create your account" : "Welcome back"}
             </h2>
@@ -104,29 +96,33 @@ export default function AuthScreen() {
                 ? "Join the Krikbuzz cricket community."
                 : "Log in to join the live cricket action."}
             </p>
-
           </div>
 
-          {/* Error */}
           {error && (
-            <div className="mb-5 rounded-lg border border-red-500/20 bg-red-500/10 p-3 text-sm text-red-400">
+            <div
+              role="alert"
+              className="mb-5 rounded-lg border border-red-500/20 bg-red-500/10 p-3 text-sm text-red-400"
+            >
               {error}
             </div>
           )}
 
-          {/* Success */}
           {success && (
-            <div className="mb-5 rounded-lg border border-emerald-500/20 bg-emerald-500/10 p-3 text-sm text-emerald-400">
+            <div
+              aria-live="polite"
+              className="mb-5 rounded-lg border border-emerald-500/20 bg-emerald-500/10 p-3 text-sm text-emerald-400"
+            >
               {success}
             </div>
           )}
 
           <form onSubmit={handleSubmit} className="space-y-5">
-
-            {/* Name */}
             {isSignup && (
               <div>
-                <label className="mb-2 block text-sm text-gray-300">
+                <label
+                  htmlFor="auth-name"
+                  className="mb-2 block text-sm text-gray-300"
+                >
                   Full name
                 </label>
 
@@ -134,6 +130,7 @@ export default function AuthScreen() {
                   <User className="absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 text-gray-500" />
 
                   <input
+                    id="auth-name"
                     type="text"
                     name="name"
                     value={form.name}
@@ -148,9 +145,11 @@ export default function AuthScreen() {
               </div>
             )}
 
-            {/* Email */}
             <div>
-              <label className="mb-2 block text-sm text-gray-300">
+              <label
+                htmlFor="auth-email"
+                className="mb-2 block text-sm text-gray-300"
+              >
                 Email address
               </label>
 
@@ -158,6 +157,7 @@ export default function AuthScreen() {
                 <Mail className="absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 text-gray-500" />
 
                 <input
+                  id="auth-email"
                   type="email"
                   name="email"
                   value={form.email}
@@ -170,9 +170,11 @@ export default function AuthScreen() {
               </div>
             </div>
 
-            {/* Password */}
             <div>
-              <label className="mb-2 block text-sm text-gray-300">
+              <label
+                htmlFor="auth-password"
+                className="mb-2 block text-sm text-gray-300"
+              >
                 Password
               </label>
 
@@ -180,6 +182,7 @@ export default function AuthScreen() {
                 <LockKeyhole className="absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 text-gray-500" />
 
                 <input
+                  id="auth-password"
                   type={showPassword ? "text" : "password"}
                   name="password"
                   value={form.password}
@@ -194,18 +197,13 @@ export default function AuthScreen() {
                   type="button"
                   onClick={() => setShowPassword(!showPassword)}
                   aria-label={showPassword ? "Hide password" : "Show password"}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-500 hover:text-white"
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-500 transition hover:text-white"
                 >
-                  {showPassword ? (
-                    <EyeOff size={19} />
-                  ) : (
-                    <Eye size={19} />
-                  )}
+                  {showPassword ? <EyeOff size={19} /> : <Eye size={19} />}
                 </button>
               </div>
             </div>
 
-            {/* Submit */}
             <button
               type="submit"
               disabled={authLoading}
@@ -219,15 +217,10 @@ export default function AuthScreen() {
 
               {!authLoading && <ArrowRight size={18} />}
             </button>
-
           </form>
 
-          {/* Toggle */}
           <div className="mt-7 border-t border-white/10 pt-6 text-center text-sm text-gray-400">
-
-            {isSignup
-              ? "Already have an account?"
-              : "New to Krikbuzz?"}
+            {isSignup ? "Already have an account?" : "New to Krikbuzz?"}
 
             <button
               type="button"
@@ -241,15 +234,12 @@ export default function AuthScreen() {
             >
               {isSignup ? "Login" : "Create account"}
             </button>
-
           </div>
-
         </div>
 
         <p className="mt-7 text-center text-xs text-gray-500">
           Experience every ball. Predict every over. Enjoy every moment.
         </p>
-
       </div>
     </div>
   );
