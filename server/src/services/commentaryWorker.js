@@ -3,7 +3,7 @@ import pool from "../config/database.js";
 import { broadcastCommentary } from "../sockets/matchSocket.js";
 import { generateBallCommentary } from "./commentaryService.js";
 import {
-  getAIProviderCooldownRemainingMs,
+  getAIProvidersNextAvailableInMs,
 } from "./aiProvider.js";
 
 const POLL_INTERVAL_MS = 2000;
@@ -28,7 +28,7 @@ function getRetryDelay(attempts) {
 
   return Math.max(
     exponentialDelay,
-    getAIProviderCooldownRemainingMs() + 5000
+    getAIProvidersNextAvailableInMs() + 5000
   );
 }
 
@@ -167,11 +167,12 @@ async function retryJob(job, error) {
  */
 async function processOneJob() {
   // Do not claim jobs while AI providers are cooling down.
-  const cooldownRemainingMs = getAIProviderCooldownRemainingMs();
+  const cooldownRemainingMs =
+  getAIProvidersNextAvailableInMs();
 
-  if (cooldownRemainingMs > 0) {
-    return false;
-  }
+if (cooldownRemainingMs > 0) {
+  return false;
+}
 
   const job = await claimOneJob();
 

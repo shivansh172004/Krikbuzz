@@ -18,14 +18,22 @@ test.afterEach(() => {
   __testing.resetCooldowns();
 });
 
-test("Gemini success should not call Groq", async () => {
+// 1. Gemini success should not call Groq or Cloudflare.
+test("Gemini success should not call Groq or Cloudflare", async () => {
   let groqCalled = false;
+  let cloudflareCalled = false;
 
   setAIProviderOverridesForTesting({
     generateWithGemini: async () => "Gemini answer",
+
     generateWithGroq: async () => {
       groqCalled = true;
       return "Groq answer";
+    },
+
+    generateWithCloudflare: async () => {
+      cloudflareCalled = true;
+      return "Cloudflare answer";
     },
   });
 
@@ -34,29 +42,46 @@ test("Gemini success should not call Groq", async () => {
   assert.equal(result.text, "Gemini answer");
   assert.equal(result.provider, "gemini");
   assert.equal(groqCalled, false);
+  assert.equal(cloudflareCalled, false);
 });
 
+// 2. Gemini failure should trigger Groq fallback.
 test("Gemini failure should trigger Groq fallback", async () => {
+  let cloudflareCalled = false;
+
   setAIProviderOverridesForTesting({
     generateWithGemini: async () => {
       throw new Error("Gemini unavailable");
     },
+
     generateWithGroq: async () => "Groq answer",
+
+    generateWithCloudflare: async () => {
+      cloudflareCalled = true;
+      return "Cloudflare answer";
+    },
   });
 
   const result = await generateAIText("Test question");
 
   assert.equal(result.text, "Groq answer");
   assert.equal(result.provider, "groq");
+  assert.equal(cloudflareCalled, false);
 });
 
-test("Both provider failures should return controlled error", async () => {
+// 3. All three provider failures should return a controlled error.
+test("All provider failures should return controlled error", async () => {
   setAIProviderOverridesForTesting({
     generateWithGemini: async () => {
       throw new Error("Gemini unavailable");
     },
+
     generateWithGroq: async () => {
       throw new Error("Groq unavailable");
+    },
+
+    generateWithCloudflare: async () => {
+      throw new Error("Cloudflare unavailable");
     },
   });
 
@@ -68,13 +93,24 @@ test("Both provider failures should return controlled error", async () => {
   );
 });
 
+// 4. Invalid prompt should be rejected without provider calls.
 test("Invalid prompt should be rejected without provider calls", async () => {
   let providerCalled = false;
 
   setAIProviderOverridesForTesting({
     generateWithGemini: async () => {
       providerCalled = true;
-      return "answer";
+      return "Gemini answer";
+    },
+
+    generateWithGroq: async () => {
+      providerCalled = true;
+      return "Groq answer";
+    },
+
+    generateWithCloudflare: async () => {
+      providerCalled = true;
+      return "Cloudflare answer";
     },
   });
 
@@ -88,6 +124,7 @@ test("Invalid prompt should be rejected without provider calls", async () => {
   assert.equal(providerCalled, false);
 });
 
+// 5. Groq should remain available after a failed request.
 test("Groq fallback should remain available after a failed request", async () => {
   let attempts = 0;
 
@@ -95,6 +132,7 @@ test("Groq fallback should remain available after a failed request", async () =>
     generateWithGemini: async () => {
       throw new Error("Gemini unavailable");
     },
+
     generateWithGroq: async () => {
       attempts += 1;
 
@@ -103,6 +141,10 @@ test("Groq fallback should remain available after a failed request", async () =>
       }
 
       return "Groq recovered";
+    },
+
+    generateWithCloudflare: async () => {
+      throw new Error("Cloudflare unavailable");
     },
   });
 
@@ -115,10 +157,11 @@ test("Groq fallback should remain available after a failed request", async () =>
   assert.equal(attempts, 2);
 });
 
-
+// 6. Gemini cooldown should skip Gemini and use Groq.
 test("Gemini cooldown should skip Gemini and use Groq", async () => {
   let geminiCalled = false;
   let groqCalled = false;
+  let cloudflareCalled = false;
 
   setAIProviderOverridesForTesting({
     generateWithGemini: async () => {
@@ -129,6 +172,11 @@ test("Gemini cooldown should skip Gemini and use Groq", async () => {
     generateWithGroq: async () => {
       groqCalled = true;
       return "Groq answer";
+    },
+
+    generateWithCloudflare: async () => {
+      cloudflareCalled = true;
+      return "Cloudflare answer";
     },
   });
 
@@ -140,13 +188,16 @@ test("Gemini cooldown should skip Gemini and use Groq", async () => {
 
   assert.equal(geminiCalled, false);
   assert.equal(groqCalled, true);
+  assert.equal(cloudflareCalled, false);
   assert.equal(result.provider, "groq");
   assert.equal(result.text, "Groq answer");
 });
 
-test("Both providers in cooldown should skip API calls", async () => {
+// 7. All providers in cooldown should skip API calls.
+test("All providers in cooldown should skip API calls", async () => {
   let geminiCalled = false;
   let groqCalled = false;
+  let cloudflareCalled = false;
 
   setAIProviderOverridesForTesting({
     generateWithGemini: async () => {
@@ -158,11 +209,17 @@ test("Both providers in cooldown should skip API calls", async () => {
       groqCalled = true;
       return "Groq answer";
     },
+
+    generateWithCloudflare: async () => {
+      cloudflareCalled = true;
+      return "Cloudflare answer";
+    },
   });
 
   __testing.setCooldowns({
     gemini: Date.now() + 60000,
     groq: Date.now() + 60000,
+    cloudflare: Date.now() + 60000,
   });
 
   await assert.rejects(
@@ -174,4 +231,27 @@ test("Both providers in cooldown should skip API calls", async () => {
 
   assert.equal(geminiCalled, false);
   assert.equal(groqCalled, false);
+  assert.equal(cloudflareCalled, false);
+});
+
+// 8. Cloudflare should be used when Gemini and Groq fail.
+test("Cloudflare should be used when Gemini and Groq fail", async () => {
+  setAIProviderOverridesForTesting({
+    generateWithGemini: async () => {
+      throw new Error("Gemini unavailable");
+    },
+
+    generateWithGroq: async () => {
+      throw new Error("Groq unavailable");
+    },
+
+    generateWithCloudflare: async () => {
+      return "Cloudflare commentary";
+    },
+  });
+
+  const result = await generateAIText("Test delivery");
+
+  assert.equal(result.text, "Cloudflare commentary");
+  assert.equal(result.provider, "cloudflare");
 });

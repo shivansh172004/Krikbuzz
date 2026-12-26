@@ -3,19 +3,27 @@ import { GoogleGenAI } from "@google/genai";
 import Groq from "groq-sdk";
 
 const GEMINI_MODEL =
-  process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+  process.env.GEMINI_MODEL || "gemini-3.8-flash";
 
 const GROQ_MODEL =
-  process.env.GROQ_MODEL || "openai/gpt-oss-20b";
+  process.env.GROQ_MODEL || "openai/gphot-oss-120b";
+
+  const CLOUDFLARE_MODEL =
+  process.env.CLOUDFLARE_MODEL ||
+  "@cf/google/gemma-4-26b-a4b-it";
 
 const GROQ_MIN_INTERVAL_MS = 7000;
 
 const GEMINI_DEFAULT_COOLDOWN_MS = 15 * 60 * 1000;
 const GROQ_DEFAULT_COOLDOWN_MS = 15 * 60 * 1000;
+const CLOUDFLARE_DEFAULT_COOLDOWN_MS =
+  15 * 60 * 1000;
+
 
 let geminiClient;
 let groqClient;
 let providerOverrides = null;
+
 
 export function setAIProviderOverridesForTesting(overrides = null) {
   providerOverrides = overrides;
@@ -23,6 +31,7 @@ export function setAIProviderOverridesForTesting(overrides = null) {
 
 let geminiCooldownUntil = 0;
 let groqCooldownUntil = 0;
+let cloudflareCooldownUntil = 0;
 
 let groqQueue = Promise.resolve();
 let lastGroqRequestAt = 0;
@@ -216,11 +225,132 @@ function queueGroqRequest(prompt, options) {
   return request;
 }
 
+async function generateWithCloudflare(prompt, options = {}) {
+  if (Date.now() < cloudflareCooldownUntil) {
+    throw new Error("Cloudflare is in cooldown");
+  }
+
+  if (providerOverrides?.generateWithCloudflare) {
+    return providerOverrides.generateWithCloudflare(
+      prompt,
+      options
+    );
+  }
+
+  const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
+  const apiToken = process.env.CLOUDFLARE_API_TOKEN;
+
+  if (!accountId || !apiToken) {
+    throw new Error("Cloudflare credentials are missing");
+  }
+
+  const model = options.cloudflareModel || CLOUDFLARE_MODEL;
+
+  const url =
+    `https://api.cloudflare.com/client/v4/accounts/` +
+    `${accountId}/ai/v1/chat/completions`;
+
+  try {
+    const response = await fetch(url, {
+      method: "POST",
+
+      headers: {
+        Authorization: `Bearer ${apiToken}`,
+        "Content-Type": "application/json",
+      },
+
+      body: JSON.stringify({
+  model,
+
+  messages: [
+    {
+      role: "user",
+      content: prompt,
+    },
+  ],
+
+  max_tokens: options.maxOutputTokens || 200,
+  temperature: 0.7,
+
+  chat_template_kwargs: {
+    enable_thinking: false,
+  },
+}),
+
+      signal: AbortSignal.timeout(20000),
+    });
+
+    const payload = await response.json().catch(() => ({}));
+
+    const result = payload.result || payload;
+
+    if (!response.ok || payload.success === false) {
+      const apiMessage =
+        payload.errors?.map((item) => item.message).join("; ") ||
+        payload.error?.message ||
+        payload.message ||
+        `HTTP ${response.status}`;
+
+      const error = new Error(apiMessage);
+
+      error.status = response.status;
+      error.retryAfter = response.headers.get("retry-after");
+
+      if (response.status === 429) {
+        const dailyQuotaError =
+          /daily|neurons|quota|limit exceeded/i.test(apiMessage);
+
+        if (dailyQuotaError) {
+          // Workers AI daily allocation resets at 00:00 UTC.
+          const now = new Date();
+
+          cloudflareCooldownUntil =
+            Date.UTC(
+              now.getUTCFullYear(),
+              now.getUTCMonth(),
+              now.getUTCDate() + 1
+            ) + 1000;
+        } else {
+          const retryAfterSeconds = Number(error.retryAfter);
+
+          const retryDelay =
+            Number.isFinite(retryAfterSeconds) &&
+            retryAfterSeconds > 0
+              ? retryAfterSeconds * 1000
+              : CLOUDFLARE_DEFAULT_COOLDOWN_MS;
+
+          cloudflareCooldownUntil = Date.now() + retryDelay;
+        }
+      }
+
+      throw error;
+    }
+
+    const commentary =
+      result.choices?.[0]?.message?.content?.trim() ||
+      result.response?.trim();
+
+    if (!commentary) {
+      throw new Error("Cloudflare returned an empty response");
+    }
+
+    return commentary;
+  } catch (error) {
+    console.error(
+      "[AI] Cloudflare request failed:",
+      error.message
+    );
+
+    throw error;
+  }
+}
+
 export async function generateAIText(prompt, options = {}) {
   if (typeof prompt !== "string" || !prompt.trim()) {
     throw new Error("A valid AI prompt is required");
   }
 
+  // Provider 1: Gemini
   try {
     const result = await generateWithGemini(prompt, options);
 
@@ -230,13 +360,11 @@ export async function generateAIText(prompt, options = {}) {
       text: result,
       provider: "gemini",
     };
-  } catch (geminiError) {
-    console.warn(
-      "[AI] Gemini unavailable:",
-      geminiError.message
-    );
+  } catch (error) {
+    console.warn("[AI] Gemini unavailable:", error.message);
   }
 
+  // Provider 2: Groq
   try {
     const result = await queueGroqRequest(prompt, options);
 
@@ -246,14 +374,25 @@ export async function generateAIText(prompt, options = {}) {
       text: result,
       provider: "groq",
     };
-  } catch (groqError) {
-    console.error(
-      "[AI] Both providers unavailable:",
-      groqError.message
-    );
-
-    throw new Error("All AI providers are currently unavailable");
+  } catch (error) {
+    console.warn("[AI] Groq unavailable:", error.message);
   }
+
+  // Provider 3: Cloudflare
+  try {
+    const result = await generateWithCloudflare(prompt, options);
+
+    console.log("[AI] Response generated using Cloudflare");
+
+    return {
+      text: result,
+      provider: "cloudflare",
+    };
+  } catch (error) {
+    console.error("[AI] Cloudflare unavailable:", error.message);
+  }
+
+  throw new Error("All AI providers are currently unavailable");
 }
 
 export function getAIProviderCooldownRemainingMs() {
@@ -266,23 +405,70 @@ export function getAIProviderCooldownRemainingMs() {
   );
 }
 
+export function getAIProvidersNextAvailableInMs() {
+  const now = Date.now();
+
+  const configuredProviders = [];
+
+  if (process.env.GEMINI_API_KEY) {
+    configuredProviders.push(geminiCooldownUntil);
+  }
+
+  if (process.env.GROQ_API_KEY) {
+    configuredProviders.push(groqCooldownUntil);
+  }
+
+  if (
+    process.env.CLOUDFLARE_ACCOUNT_ID &&
+    process.env.CLOUDFLARE_API_TOKEN
+  ) {
+    configuredProviders.push(cloudflareCooldownUntil);
+  }
+
+  if (configuredProviders.length === 0) {
+    return 0;
+  }
+
+  const availableProviders = configuredProviders.filter(
+    (until) => until <= now
+  );
+
+  // At least one configured provider can be tried.
+  if (availableProviders.length > 0) {
+    return 0;
+  }
+
+  // Wait until the first provider becomes available.
+  return Math.min(...configuredProviders) - now;
+}
+
+
+
 export const __testing = {
   resetCooldowns() {
     geminiCooldownUntil = 0;
     groqCooldownUntil = 0;
+    cloudflareCooldownUntil = 0;
+
     lastGroqRequestAt = 0;
     groqQueue = Promise.resolve();
   },
 
-  setCooldowns({ gemini = 0, groq = 0 } = {}) {
+  setCooldowns({
+    gemini = 0,
+    groq = 0,
+    cloudflare = 0,
+  } = {}) {
     geminiCooldownUntil = gemini;
     groqCooldownUntil = groq;
+    cloudflareCooldownUntil = cloudflare;
   },
 
   getCooldowns() {
     return {
       gemini: geminiCooldownUntil,
       groq: groqCooldownUntil,
+      cloudflare: cloudflareCooldownUntil,
     };
   },
 };

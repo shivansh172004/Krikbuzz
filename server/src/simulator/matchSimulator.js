@@ -781,8 +781,6 @@
 // }
 
 
-
-import { queueBallCommentary } from "../services/commentaryService.js";
 import pool from "../config/database.js";
 import matchState from "./matchState.js";
 import { broadcastBall } from "../sockets/matchSocket.js";
@@ -1292,9 +1290,6 @@ await client.query(
     // Broadcast immediately. Never wait for Gemini.
     // The score travels with the ball, so fans never see it lag behind.
     broadcastBall(matchState.matchId, savedBall, currentScore(savedBall));
-
-    // Generate and save AI commentary asynchronously.
-    queueBallCommentary(savedBall);
 
     console.log("New delivery:", savedBall);
 
