@@ -6,7 +6,7 @@ const GEMINI_MODEL =
   process.env.GEMINI_MODEL || "gemini-3.8-flash";
 
 const GROQ_MODEL =
-  process.env.GROQ_MODEL || "openai/gpt-oss-120b"[1][2];
+  process.env.GROQ_MODEL || "openai/gpt-oss-120b";
 
   const CLOUDFLARE_MODEL =
   process.env.CLOUDFLARE_MODEL ||
@@ -326,9 +326,20 @@ async function generateWithCloudflare(prompt, options = {}) {
       throw error;
     }
 
+const messageContent = result.choices?.[0]?.message?.content;
+
     const commentary =
-      result.choices?.[0]?.message?.content?.trim() ||
-      result.response?.trim();
+      typeof messageContent === "string"
+        ? messageContent.trim()
+        : Array.isArray(messageContent)
+          ? messageContent
+              .filter((part) => part.type === "text")
+              .map((part) => part.text)
+              .join(" ")
+              .trim()
+          : typeof result.response === "string"
+            ? result.response.trim()
+            : "";
 
     if (!commentary) {
       throw new Error("Cloudflare returned an empty response");

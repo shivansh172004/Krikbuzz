@@ -28,9 +28,11 @@ async function buildFacts(params) {
     ),
   ]);
 
-  const t = total.rows[0];
+const t = total.rows[0];
   const bat = batter.rows[0];
   const bowl = bowler.rows[0];
+
+  if (!bat || !bowl) return [];
 
   return [
     `Total: ${t.runs}/${t.wickets} in ${Math.floor(t.balls / 6)}.${t.balls % 6} overs, with ${t.fours} fours and ${t.sixes} sixes.`,
@@ -67,13 +69,20 @@ ${JSON.stringify(facts)}`,
 
 export async function createInningsSummary(matchId, cycle, innings) {
   const params = [matchId, cycle, innings];
-  const highlights = await polish(await buildFacts(params));
+  const facts = await buildFacts(params);
+  if (facts.length === 0) return null;
 
-  await pool.query(
+  const highlights = await polish(facts);
+
+  const result = await pool.query(
     `INSERT INTO innings_summaries (match_id, cycle_number, innings, highlights)
-     VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`,
+     VALUES ($1, $2, $3, $4)
+     ON CONFLICT DO NOTHING
+     RETURNING cycle_number, innings, highlights`,
     [...params, JSON.stringify(highlights)]
   );
+
+  return result.rows[0] || null;
 }
 
 export async function getLatestSummary(req, res) {

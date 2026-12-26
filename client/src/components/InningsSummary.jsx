@@ -30,8 +30,8 @@ export default function InningsSummary() {
   return (
     <section aria-live="polite" className="rounded-xl border border-indigo-400/20 bg-indigo-500/10 p-5">
       <h3 className="font-semibold">
-        Innings {summary.innings} summary · Match {summary.cycle_number}
-      </h3>
+  Innings {summary.innings} summary · Match {summary.cycle_number}
+</h3>
       <ul className="mt-3 list-disc space-y-2 pl-5 text-sm text-gray-200">
         {summary.highlights.map((line) => (
           <li key={line}>{line}</li>

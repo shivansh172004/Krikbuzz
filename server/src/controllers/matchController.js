@@ -15,12 +15,11 @@ export const getMatches = async (req, res) => {
          m.total_runs,
          m.wickets,
          m.legal_balls,
-         CASE
-           WHEN m.legal_balls = 0 THEN 0
-           ELSE ROUND(
-             (m.total_runs::numeric / m.legal_balls) * 6, 2
-           )
-         END AS run_rate,
+         
+CASE
+  WHEN m.legal_balls = 0 THEN 0
+  ELSE ROUND((m.total_runs::numeric / m.legal_balls) * 6, 2)::float
+END AS run_rate,
        CASE
   WHEN EXISTS (
     SELECT 1

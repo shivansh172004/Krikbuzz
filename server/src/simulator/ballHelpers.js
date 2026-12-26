@@ -21,7 +21,8 @@ export function currentScore(ball) {
     total_runs: totalRuns,
     wickets,
     legal_balls: legalBalls,
-    run_rate: legalBalls ? ((totalRuns * 6) / legalBalls).toFixed(2) : "0",
+    // ballHelpers.js
+run_rate: legalBalls ? Number(((totalRuns * 6) / legalBalls).toFixed(2)) : 0,
     // If this over has started, predictions are open for the one after.
     prediction_over: ball.over_number === over ? over + 2 : over + 1,
   };

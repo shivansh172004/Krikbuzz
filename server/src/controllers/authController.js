@@ -2,24 +2,36 @@ import pool from "../config/database.js";
 import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
 
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function isNonEmptyString(value) {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
 // signup
 export const signup = async (req, res) => {
   try {
-    const { name, email, password } = req.body;
+    const { name, email, password } = req.body ?? {};
 
-    if (!name || !email || !password) {
-      return res.status(400).json({
-        message: "Name, email and password are required",
-      });
-    }
-
-    if (password.length < 8) {
-      return res.status(400).json({
-        message: "Password must be at least 8 characters",
-      });
-    }
-
-    const normalizedEmail = email.trim().toLowerCase();
+    if (
+  !isNonEmptyString(name) ||
+  !isNonEmptyString(email) ||
+  typeof password !== "string"
+) {
+  return res.status(400).json({
+    message: "Name, email and password are required",
+  });
+}
+if (name.trim().length > 100) {
+  return res.status(400).json({ message: "Name must be 100 characters or fewer" });
+}
+const normalizedEmail = email.trim().toLowerCase();
+if (!EMAIL_REGEX.test(normalizedEmail)) {
+  return res.status(400).json({ message: "Invalid email address" });
+}
+if (password.length < 8) {
+  return res.status(400).json({ message: "Password must be at least 8 characters" });
+}
 
     const existingUser = await pool.query(
       "SELECT id FROM users WHERE email = $1",
@@ -52,7 +64,11 @@ export const signup = async (req, res) => {
 
     return res.status(201).json({ token, user });
 
-  } catch (error) {
+} catch (error) {
+    if (error.code === "23505") {
+      return res.status(409).json({ message: "Email already registered" });
+    }
+
     console.error("Signup error:", error);
 
     return res.status(500).json({
@@ -64,9 +80,9 @@ export const signup = async (req, res) => {
 // login
 export const login = async (req, res) => {
   try {
-    const { email, password } = req.body;
+    const { email, password } = req.body ?? {};
 
-    if (!email || !password) {
+    if (!isNonEmptyString(email) || typeof password !== "string") {
       return res.status(400).json({
         message: "Email and password are required",
       });

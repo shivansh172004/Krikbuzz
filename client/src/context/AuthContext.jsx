@@ -5,9 +5,15 @@ import { AuthContext } from "./authContext";
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(() => {
+  try {
     const savedUser = localStorage.getItem("krikbuzz_user");
     return savedUser ? JSON.parse(savedUser) : null;
-  });
+  } catch {
+    localStorage.removeItem("krikbuzz_user");
+    localStorage.removeItem("krikbuzz_token");
+    return null;
+  }
+});
 
   const [token, setToken] = useState(() => {
     return localStorage.getItem("krikbuzz_token");

@@ -1,17 +1,16 @@
-
 import pool from "../config/database.js";
+const MAX_ATTEMPTS = 5;
 
-function getBucket(runs) {
+export function getBucket(runs) {
   if (runs <= 5) return "0-5";
   if (runs <= 10) return "6-10";
   return "11+";
 }
 
-function calculatePoints(predicted, actual) {
+export function calculatePoints(predicted, actual) {
   if (predicted === actual) return 10;
 
   const buckets = ["0-5", "6-10", "11+"];
-
   const predictedIndex = buckets.indexOf(predicted);
   const actualIndex = buckets.indexOf(actual);
 
@@ -121,20 +120,21 @@ async function processOneJob() {
     }
 
     if (job) {
-      try {
-        await pool.query(
-          `UPDATE over_scoring_jobs
-           SET attempts = attempts + 1,
-               last_error = $1,
-               updated_at = NOW()
-           WHERE id = $2
-             AND status = 'pending'`,
-          [error.message, job.id]
-        );
-      } catch (updateError) {
-        console.error("Could not record scoring failure:", updateError);
-      }
-    }
+  try {
+    await pool.query(
+      `UPDATE over_scoring_jobs
+       SET status = CASE WHEN attempts + 1 >= $3 THEN 'failed' ELSE 'pending' END,
+           attempts = attempts + 1,
+           last_error = $1,
+           updated_at = NOW()
+       WHERE id = $2
+         AND status = 'pending'`,
+      [String(error.message || error).slice(0, 2000), job.id, MAX_ATTEMPTS]
+    );
+  } catch (updateError) {
+    console.error("Could not record scoring failure:", updateError);
+  }
+}
 
     console.error("Over scoring worker error:", error);
     return false;
@@ -144,26 +144,36 @@ async function processOneJob() {
 }
 
 let workerRunning = false;
+let isProcessing = false;
+let pollTimer = null;
 
 export function startOverScoringWorker() {
   if (workerRunning) return;
-
   workerRunning = true;
 
   console.log("Over scoring recovery worker started.");
 
   const processJobs = async () => {
-    // Prevent overlapping polling cycles in this server process.
-    while (workerRunning) {
-      const processed = await processOneJob();
-
-      if (!processed) break;
+    if (isProcessing) return;
+    isProcessing = true;
+    try {
+      while (workerRunning) {
+        const processed = await processOneJob();
+        if (!processed) break;
+      }
+    } finally {
+      isProcessing = false;
     }
   };
 
   processJobs();
+  pollTimer = setInterval(processJobs, 3000);
+}
 
-  setInterval(() => {
-    processJobs();
-  }, 3000);
+export function stopOverScoringWorker() {
+  workerRunning = false;
+  if (pollTimer) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
 }

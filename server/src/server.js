@@ -1,4 +1,3 @@
-
 import express from "express";
 import cors from "cors";
 import helmet from "helmet";
@@ -19,18 +18,23 @@ import {
   stopSimulator,
 } from "./simulator/matchSimulator.js";
 
-import { setupMatchSocket } from "./sockets/matchSocket.js";
+import { setupMatchSocket, closeMatchSocket } from "./sockets/matchSocket.js";
 
-import { startOverScoringWorker } from "./services/overScoringWorker.js";
+import { startOverScoringWorker, stopOverScoringWorker } from "./services/overScoringWorker.js";
 
 import {
   startCommentaryWorker,
   stopCommentaryWorker,
 } from "./services/commentaryWorker.js";
 
-import { connectRedis } from "./config/redis.js";
+import { connectRedis, disconnectRedis } from "./config/redis.js";
 
 dotenv.config();
+
+if (!process.env.JWT_SECRET) {
+  console.error("[Server] Fatal: JWT_SECRET environment variable is missing.");
+  process.exit(1);
+}
 
 const app = express();
 
@@ -179,35 +183,31 @@ let isShuttingDown = false;
 
 async function shutdown(signal) {
   if (isShuttingDown) return;
-
   isShuttingDown = true;
-
   console.log(`[Server] ${signal} received. Shutting down...`);
+
+  const forceExit = setTimeout(() => process.exit(1), 10000);
+  forceExit.unref?.();
 
   try {
     await stopSimulator();
-
+    stopOverScoringWorker();
     await stopCommentaryWorker();
+    await closeMatchSocket();
+    await disconnectRedis();
 
     server.close(async () => {
       try {
         await pool.end();
-
         console.log("[Server] Database pool closed");
-
         process.exit(0);
       } catch (error) {
-        console.error(
-          "[Server] Database shutdown error:",
-          error.message
-        );
-
+        console.error("[Server] Database shutdown error:", error.message);
         process.exit(1);
       }
     });
   } catch (error) {
     console.error("[Server] Shutdown error:", error);
-
     process.exit(1);
   }
 }

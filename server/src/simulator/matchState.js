@@ -1,4 +1,3 @@
-
 const matchState = {
   matchId: "demo",
   cycleNumber: 1,

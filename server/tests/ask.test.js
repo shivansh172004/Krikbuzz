@@ -151,15 +151,15 @@ test("Ask Match API should return 404 for an unknown match", async () => {
 
   // The controller checks GEMINI_API_KEY before checking the match.
   if (response.status === 503) {
-    const data = await response.json();
+  const data = await response.json();
 
-    assert.match(
-      data.message,
-      /AI service is currently unavailable/
-    );
+  assert.match(
+    data.message,
+    /Unable to answer your question right now/i
+  );
 
-    return;
-  }
+  return;
+}
 
   assert.equal(response.status, 404);
 

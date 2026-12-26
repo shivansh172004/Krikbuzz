@@ -13,6 +13,7 @@ const MAX_RETRY_DELAY_MS = 5 * 60 * 1000;
 
 let workerRunning = false;
 let workerPromise = null;
+const MAX_ATTEMPTS = 5;
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -138,6 +139,25 @@ async function completeJob(job, commentary) {
  * Schedule a retry without losing the persistent job.
  */
 async function retryJob(job, error) {
+  const errorText = String(error.message || error).slice(0, 2000);
+
+  if (job.attempts >= MAX_ATTEMPTS) {
+    await pool.query(
+      `UPDATE commentary_jobs
+       SET status = 'failed',
+           locked_until = NULL,
+           last_error = $1,
+           updated_at = NOW()
+       WHERE id = $2`,
+      [errorText, job.id]
+    );
+
+    console.error(
+      `[Commentary Worker] Job ${job.id} permanently failed after ${job.attempts} attempts.`
+    );
+    return;
+  }
+
   const retryDelay = getRetryDelay(job.attempts);
 
   await pool.query(
@@ -149,11 +169,7 @@ async function retryJob(job, error) {
          updated_at = NOW()
      WHERE id = $3
        AND status = 'processing'`,
-    [
-      retryDelay,
-      String(error.message || error).slice(0, 2000),
-      job.id,
-    ]
+    [retryDelay, errorText, job.id]
   );
 
   console.warn(
@@ -161,7 +177,6 @@ async function retryJob(job, error) {
     `Retrying in ${Math.ceil(retryDelay / 1000)} seconds.`
   );
 }
-
 /**
  * Process one queued delivery.
  */

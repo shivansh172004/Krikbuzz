@@ -92,3 +92,7 @@ test(
     }
   }
 );
+test.after(async () => { 
+  await pool.end();
+ }
+);

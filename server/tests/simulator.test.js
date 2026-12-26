@@ -144,3 +144,7 @@ test("Admin should receive 404 for an unknown match", async () => {
     "Match not found in simulator"
   );
 });
+  test.after(async () => {
+   await pool.end(); 
+  }
+);
