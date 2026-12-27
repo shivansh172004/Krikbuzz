@@ -385,7 +385,7 @@ function Dashboard() {
                       <div className="min-w-0">
                         <p className="text-sm font-semibold tabular-nums">
                           Innings {ball.innings} · Over{" "}
-                          {(Number(ball.over_number) || 0) + 1}.
+                          {Number(ball.over_number) || 0}.
                           {ball.ball_number}
                         </p>
 
