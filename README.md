@@ -366,22 +366,22 @@ Potential future improvements include:
 
 | Role | Email | Password |
 |---|---|---|
-| Fan | TODO | TODO |
-| Admin | TODO | TODO |
+| Fan | judge.fan@krikbuzz.test | Judgefan |
+| Admin | judge.admin@krikbuzz.test | Judgeadmin |
 
 ## 16. Feature Status
 
 | Requirement | Status |
 |---|---|
-| M1 Auth and roles | TODO: tested on live link? |
-| M2 Live feed and scoreboard | TODO |
-| M3 Realtime and replay | TODO |
-| M4 Predictions and leaderboard | TODO |
-| M5 Chat, rate limit, moderation | TODO |
+| M1 Auth and roles | Working (sign up and login tested on live link) |
+| M2 Live feed and scoreboard | Working (tested on live link) |
+| M3 Realtime and replay | Working (reconnect tested on live link) |
+| M4 Predictions and leaderboard | Working (tested on live link) |
+| M5 Chat, rate limit, moderation | Working (moderation tested on live link) |
 | M6 AI commentary and Ask | Partial: AI rewrites recent balls only while fans watch; other balls use templates |
-| M7 Responsive UI and accessibility | TODO |
-| G1 Redis scaling | Implemented; TODO: state whether tested with 2 instances |
-| G2 Innings summary | TODO |
+| M7 Responsive UI and accessibility | Partial: phone layout checked in browser emulation |
+| G1 Redis scaling | Implemented, not tested with 2 instances |
+| G2 Innings summary | Working (tested on live link) |
 | Bonus features | Not implemented |
 
 ## 17. AI Usage Log
@@ -389,7 +389,7 @@ Potential future improvements include:
 | Tool | Used for |
 |---|---|
 | Claude | Code review; fixes for deployment, WebSocket score updates, lighter page load, innings summary, AI quota handling and database answers in Ask; env example files; documentation drafts |
-| TODO: other tools | TODO |
+| OTHER_TOOL | WHAT_YOU_USED_IT_FOR |
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the diagram, data model and trade-offs.
 
