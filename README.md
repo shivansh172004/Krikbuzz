@@ -389,7 +389,8 @@ Potential future improvements include:
 | Tool | Used for |
 |---|---|
 | Claude | Code review; fixes for deployment, WebSocket score updates, lighter page load, innings summary, AI quota handling and database answers in Ask; env example files; documentation drafts |
-| OTHER_TOOL | WHAT_YOU_USED_IT_FOR |
+| Gemini API (inside the app) | Commentary, Ask answers, chat moderation and innings summaries |
+| Groq and Cloudflare Workers AI (inside the app) | Fallback providers for the same AI features |
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the diagram, data model and trade-offs.
 
