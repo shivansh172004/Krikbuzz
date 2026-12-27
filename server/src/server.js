@@ -72,7 +72,6 @@ app.get("/api/health", async (req, res) => {
 
     res.status(200).json({
       status: "ok",
-      database: "connected",
     });
   } catch (error) {
     console.error(
